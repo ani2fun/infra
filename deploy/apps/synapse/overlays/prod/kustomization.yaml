@@ -10,7 +10,7 @@ resources:
 images:
 - name: ghcr.io/ani2fun/synapse-rs
   newName: ghcr.io/ani2fun/synapse-rs
-  newTag: 3a41c0891cb660312896ab97d554eb9b21ef6cae
+  newTag: 445b2c384299dfa5d8b7fa56789b91f44b529832
 - name: ghcr.io/ani2fun/synapse-d2-render
   newName: ghcr.io/ani2fun/synapse-d2-render
-  newTag: 3a41c0891cb660312896ab97d554eb9b21ef6cae
+  newTag: 445b2c384299dfa5d8b7fa56789b91f44b529832
