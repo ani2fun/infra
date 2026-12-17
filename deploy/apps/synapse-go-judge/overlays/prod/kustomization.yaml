@@ -6,4 +6,4 @@ resources:
 images:
 - name: ghcr.io/ani2fun/synapse-go-judge
   newName: ghcr.io/ani2fun/synapse-go-judge
-  newTag: 0fc5303dca39f4e051aab7bdcba73455d27747d0
+  newTag: 1205b3bdbea11ae4443fda7036f05fdf975f0b0a
