@@ -236,8 +236,9 @@ spec:
               port: 8080
             failureThreshold: 12
             periodSeconds: 5
-          # Readiness PINGS POSTGRES (/api/ready → select 1): a pod whose store is unreachable
-          # stops receiving traffic instead of serving errors.
+          # /api/ready answers 200 whenever the server answers, and reports the database's state in
+          # its body. With one replica, leaving rotation during a Postgres outage would take the
+          # whole site down, although reading does not need the database (the app's ADR RS014).
           readinessProbe:
             httpGet:
               path: /api/ready
@@ -265,7 +266,7 @@ spec:
               cpu: 1000m
               memory: 256Mi
           securityContext:
-            # Run the JVM as a non-root uid (step 37 hardening). The pod's fsGroup (below) makes the
+            # Run as a non-root uid (step 37 hardening). The pod's fsGroup (below) makes the
             # git-sync emptyDir group-readable, so a non-root app can still read SYNAPSE_ROOT; STATIC_ROOT
             # is world-readable image content. Caps already dropped + no priv-escalation + RuntimeDefault.
             runAsNonRoot: true
