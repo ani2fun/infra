@@ -329,6 +329,23 @@ python/java fence, sign in (realm `synapse`), **Edit** lesson code while signed 
 problem (403 without an allowlist row, 202 with), click through a d2 walkthrough, ⌘K search,
 blog, the library tour.
 
+### The network policy
+
+`base/networkpolicy.yaml` limits the app pod to the web port inwards, and outwards to DNS, Postgres,
+its own sandbox and speech engine, and HTTPS to the internet. A wrong rule shows as a **timeout**,
+not a refusal. After the first sync, and after any edit to it, check each path from outside:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' https://synapse.kakde.eu/                  # 200: Traefik in
+curl -s https://synapse.kakde.eu/api/ready                                         # Postgres out
+kubectl -n apps-prod logs deploy/synapse -c synapse --since=5m | grep -iE 'timed out|content sync'
+                                                                                   # GitHub out
+```
+
+In the browser: sign in (Keycloak out), run a code block (sandbox out), press Listen on a lesson that
+nobody has played yet (speech out). To undo it at once, before the revert reaches ArgoCD, note that
+self-heal puts a deleted policy back: revert the commit on `main`, do not delete it by hand.
+
 ## Security posture & audit (2026-07-14)
 
 A full review of the auth + admin + platform surfaces. Fixed in code (step 36): username
@@ -379,6 +396,7 @@ keycloak-js memory (not localStorage); no secrets in the repo.
 | App pod `CreateContainerConfigError` | The two Secrets don't exist → sealed placeholders still in git, or the controller can't unseal (re-run step 2). |
 | App crash-loops on Liquibase / connection refused | The `synapse` db/role doesn't exist (step 3), or wrong password (re-seal + `ALTER ROLE`). |
 | Realm import: `Database operation failed` | See the step-4 gotcha — usually a >255-char field; read the Keycloak pod log for the real column error. |
+| Only some features time out: sign-in, running code, Listen or a satellite's sync | The app reaches a new host or port that `base/networkpolicy.yaml` does not allow. Add the rule there. |
 | `git push` to infra rejected | CI promote commits land on `main` continuously — `git pull --rebase origin main` then push. |
 | Sign-in fails with realm/issuer errors | Realm not imported, or the Deployment's `OIDC_ISSUER` doesn't match `https://keycloak.kakde.eu/realms/synapse`. |
 | `/api/me` → 503 `Token verifier unavailable … error sending request for url (…/openid-connect/certs)`, account menu stays on "Sign in" | The app has **no TLS backend compiled in** — `reqwest` with `default-features = false` needs an explicit `rustls-tls`. Every `https://` call dies at the connector with `invalid URL, scheme is not http`. Invisible in dev, where go-judge, Ollama and Keycloak are all plain `http://`, so the production JWKS fetch is the only https caller. Hit on the cutover day, 2026-07-18; guarded by `outbound_tls_it`. |

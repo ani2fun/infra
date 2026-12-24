@@ -8,3 +8,4 @@ resources:
   - content-sync-deployment.yaml
   - deployment.yaml
   - service.yaml
+  - networkpolicy.yaml
