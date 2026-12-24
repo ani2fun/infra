@@ -25,10 +25,11 @@ spec:
       # The pod then CrashLoopBackOffs. Found by booting the real image in this namespace during
       # the cutover rehearsal. The app addresses everything by DNS, so it never wanted these.
       enableServiceLinks: false
-      # Above the app's drain: on SIGTERM it stops accepting and finishes in-flight requests.
-      # It does NOT cover the detached judging tasks — those are reconciled at the next boot
-      # (main.rs sweeps rows unfinished for >15m and completes them as JudgeFailed), which is the
-      # only thing that also survives an OOM kill or a node failure.
+      # Above the preStop pause (5 s, on the app container) plus the app's own drain limit (20 s):
+      # on SIGTERM it stops accepting and finishes in-flight requests.
+      # It does NOT cover the detached judging tasks — the app sweeps those itself every 5 minutes
+      # and completes any row unfinished for >15m as JudgeFailed, which is the only thing that also
+      # survives an OOM kill or a node failure.
       terminationGracePeriodSeconds: 30
       # Pinned because the `synapse-content` PVC is local-path — node-local and not replicated, so
       # it binds to one node and stays there. The content-sync Deployment carries the identical
@@ -88,6 +89,14 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+          # A pause before SIGTERM. A terminating pod leaves the EndpointSlice at the same moment it
+          # is told to stop, and Traefik learns of it a little later; without the pause it still
+          # sends requests to a server that has stopped accepting. The kubelet does the sleeping, so
+          # the image needs no `sleep` binary.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
           env:
             # Explicit, even though the image already sets it — belt and braces against the
             # service-link collision described above (see enableServiceLinks). Stating the port
