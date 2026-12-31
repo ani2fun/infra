@@ -255,15 +255,17 @@ spec:
             initialDelaySeconds: 30
             periodSeconds: 30
             failureThreshold: 3
-          # Right-sized for Rust: the JVM's 1Gi ceiling and 256Mi floor were sized for a heap this
-          # binary does not have. Revisit from real usage rather than guessing further down.
+          # Two processes share this limit: the Rust server and the Node page renderer. The renderer
+          # peaks near 127 MiB. The server peaked at 167 MiB, while it rebuilt the search index after a
+          # book push: the old index serves until the new one is ready, so both are in memory. At
+          # 256Mi that ended in an OOM kill (2026-12-31), which restarts the only replica.
           resources:
             requests:
               cpu: 50m
               memory: 64Mi
             limits:
               cpu: 1000m
-              memory: 256Mi
+              memory: 512Mi
           securityContext:
             # Run the JVM as a non-root uid (step 37 hardening). The pod's fsGroup (below) makes the
             # git-sync emptyDir group-readable, so a non-root app can still read SYNAPSE_ROOT; STATIC_ROOT
@@ -280,7 +282,7 @@ spec:
         # container is what caused the 5.2 GB OOM: that was the wasm engine under Node, whose
         # linear memory never shrinks. The native engine here peaks at 160 MB on the same
         # 23-diagram lesson — measured in this container shape, under this limit — and a spike
-        # cannot spend the app's 256Mi because it is not sharing it.
+        # cannot spend the app's limit because it is not sharing it.
         #
         # Stateless. The cache is a pure function of diagram source, so an emptyDir is correct:
         # a restart makes the first reader of each figure wait ~70 ms, and nothing is lost.
