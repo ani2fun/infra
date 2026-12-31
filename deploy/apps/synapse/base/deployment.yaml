@@ -236,9 +236,10 @@ spec:
               port: 8080
             failureThreshold: 12
             periodSeconds: 5
-          # /api/ready answers 200 whenever the server answers, and reports the database's state in
-          # its body. With one replica, leaving rotation during a Postgres outage would take the
-          # whole site down, although reading does not need the database (the app's ADR RS014).
+          # /api/ready answers 503 until the books are loaded and indexed, for three minutes at most
+          # (the app's ADR RS018), and 200 from then on. The database's state is only reported in its
+          # body: with one replica, leaving rotation during a Postgres outage would take the whole
+          # site down, although reading does not need the database (RS014).
           readinessProbe:
             httpGet:
               path: /api/ready

@@ -14,14 +14,17 @@ repo; this file is the *operations* truth. Everything was executed and verified 
 >   Kubernetes via `$(DB_PASSWORD)`. There is no `DATABASE_USER`/`DATABASE_PASSWORD` pair any more,
 >   and the sealed password must stay URL-safe (the generator already strips `/+=`).
 > - **`enableServiceLinks: false` is load-bearing** — see Troubleshooting.
-> - **Readiness is `/api/ready`**, which answers 200 whenever the server answers and reports the
->   database in its body (`"database":"up"` or `"down"`): with one replica, leaving rotation would
->   take the whole site down for an outage that reading survives (the app's ADR RS014).
+> - **Readiness is `/api/ready`**. It answers 503 until the books are loaded and indexed, for three
+>   minutes at most (the app's ADR RS018), and 200 from then on. The database's state is only reported
+>   in its body (`"database":"up"` or `"down"`): with one replica, leaving rotation would take the
+>   whole site down for an outage that reading survives (RS014).
 >   `/api/health` stays deliberately shallow and is what liveness and startup use.
 > - Migrations are **sqlx**, compiled into the server and applied at every boot. The existing schema
 >   was adopted by inserting baseline rows into `_sqlx_migrations`; the tables of the old migration
 >   tool are still in the database and nothing reads them.
-> - Resources dropped to 64Mi/256Mi — the pod idles near **6Mi**, against the JVM's 256Mi floor.
+> - Memory is 64Mi requested, **512Mi** at most. The Rust server and the Node page renderer share it,
+>   and together they need about 300 MiB while the search index is rebuilt after a book push. At 256Mi
+>   that ended in an OOM kill (2026-12-31).
 
 ## What gets deployed (the shape)
 
