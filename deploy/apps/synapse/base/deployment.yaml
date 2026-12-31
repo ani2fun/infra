@@ -236,8 +236,9 @@ spec:
               port: 8080
             failureThreshold: 12
             periodSeconds: 5
-          # Readiness PINGS POSTGRES (/api/ready → select 1): a pod whose store is unreachable
-          # stops receiving traffic instead of serving errors.
+          # /api/ready answers 200 whenever the server answers, and reports the database's state in
+          # its body. With one replica, leaving rotation during a Postgres outage would take the
+          # whole site down, although reading does not need the database (the app's ADR RS014).
           readinessProbe:
             httpGet:
               path: /api/ready
@@ -267,7 +268,7 @@ spec:
               cpu: 1000m
               memory: 512Mi
           securityContext:
-            # Run the JVM as a non-root uid (step 37 hardening). The pod's fsGroup (below) makes the
+            # Run as a non-root uid (step 37 hardening). The pod's fsGroup (below) makes the
             # git-sync emptyDir group-readable, so a non-root app can still read SYNAPSE_ROOT; STATIC_ROOT
             # is world-readable image content. Caps already dropped + no priv-escalation + RuntimeDefault.
             runAsNonRoot: true
@@ -347,8 +348,15 @@ spec:
             claimName: synapse-content
         # Satellite checkouts. Sized by the books registered, and reclaimed on every pod restart —
         # the fetcher repopulates it before serving.
+        #
+        # Passing this limit EVICTS the pod, so it sits well above what a normal library needs. The
+        # app caps one archive at 1 GiB and its unpacked tree at 1.5 GiB, and a refresh holds the
+        # archive, the new tree and the old one at once: 4 GiB for one book of the largest size.
+        # 8Gi leaves the rest of the library as much again. Without a limit a runaway book can
+        # fill wk-1's disk, which Postgres and the metrics store share.
         - name: content-cache
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: 8Gi
         # Drawn figures, keyed by content hash. Immutable by construction, so nothing here needs
         # to survive a restart — it is a cache in the strict sense.
         - name: d2-cache

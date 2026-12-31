@@ -14,17 +14,20 @@ repo; this file is the *operations* truth. Everything was executed and verified 
 >   Kubernetes via `$(DB_PASSWORD)`. There is no `DATABASE_USER`/`DATABASE_PASSWORD` pair any more,
 >   and the sealed password must stay URL-safe (the generator already strips `/+=`).
 > - **`enableServiceLinks: false` is load-bearing** — see Troubleshooting.
-> - **Readiness moved to `/api/ready`**, which pings Postgres. `/api/health` stays deliberately
->   shallow and is what liveness and startup use.
-> - Migrations are **sqlx**, not Liquibase. The existing schema was adopted by inserting baseline
->   rows into `_sqlx_migrations`; Liquibase's own tables remain and are inert.
+> - **Readiness is `/api/ready`**, which answers 200 whenever the server answers and reports the
+>   database in its body (`"database":"up"` or `"down"`): with one replica, leaving rotation would
+>   take the whole site down for an outage that reading survives (the app's ADR RS014).
+>   `/api/health` stays deliberately shallow and is what liveness and startup use.
+> - Migrations are **sqlx**, compiled into the server and applied at every boot. The existing schema
+>   was adopted by inserting baseline rows into `_sqlx_migrations`; the tables of the old migration
+>   tool are still in the database and nothing reads them.
 > - Resources dropped to 64Mi/256Mi — the pod idles near **6Mi**, against the JVM's 256Mi floor.
 
 ## What gets deployed (the shape)
 
 | App (ArgoCD) | Path | What it is |
 |---|---|---|
-| `synapse` | `deploy/apps/synapse/overlays/prod` | The Scala app (`ghcr.io/ani2fun/synapse`, 1 replica — per-pod rate limiter, deliberate) + a **git-sync sidecar** pulling `ani2fun/synapse-content` (public, anonymous https) into a shared emptyDir every 60s. The server reads `SYNAPSE_ROOT=/content/current` and re-indexes when the checkout's HEAD SHA moves — **prose publishing = `git push`, no redeploy**. Ingress `synapse.kakde.eu`. |
+| `synapse` | `deploy/apps/synapse/overlays/prod` | The Rust app (`ghcr.io/ani2fun/synapse-rs`, 1 replica — per-pod rate limiter, deliberate) with the d2 renderer beside it, and `synapse-content-sync`, a **Deployment of its own** that runs git-sync on `ani2fun/synapse-content` into a shared volume every 60s. The server reads `SYNAPSE_ROOT=/content/current` and re-indexes when the checkout's HEAD SHA moves — **prose publishing = `git push`, no redeploy**. Ingress `synapse.kakde.eu`. |
 | `synapse-go-judge` | `deploy/apps/synapse-go-judge/overlays/prod` | Synapse's **own** sandbox (`ghcr.io/ani2fun/synapse-go-judge`, built from the synapse repo's `runner/go-judge/`): privileged (cgroup-v2 sandboxing), pinned to wk-1, defines and owns the cluster-scoped `go-judge-low` PriorityClass (moved here when the shared go-judge app was retired), `ES_PARALLELISM=1`, isolation NetworkPolicy (ingress only from synapse, all egress denied). |
 
 Two Secrets in `apps-prod` (sealed into git):
@@ -104,7 +107,7 @@ CREATE DATABASE synapse OWNER synapse;
 GRANT ALL PRIVILEGES ON DATABASE synapse TO synapse;
 ```
 
-Schema comes from Liquibase at the app's first boot — nothing else to create. **Backups need no
+The schema comes from the server's own migrations at its first boot — nothing else to create. **Backups need no
 change**: `scripts/dr/postgres-backup.sh` discovers databases dynamically.
 
 ## 4. Keycloak — import the `synapse` realm
@@ -166,13 +169,13 @@ kubectl apply \
   -f deploy/platform/argocd/applications/synapse.yaml \
   -f deploy/platform/argocd/applications/synapse-go-judge.yaml \
 
-kubectl get applications -n argocd | grep synapse       # → Synced / Healthy (app needs ~2 min: JVM + Liquibase)
+kubectl get applications -n argocd | grep synapse       # → Synced / Healthy (the first boot also waits for the first content clone)
 kubectl -n apps-prod get pods | grep synapse
 ```
 
 From here everything is GitOps: a synapse `main` push builds → GHCR → CI patches the overlay's
 `images:` tag → ArgoCD (automated, prune+selfHeal) rolls it out. Content pushes never touch the
-cluster at all — the git-sync sidecar picks them up within a minute.
+cluster at all — `synapse-content-sync` picks them up within a minute.
 
 ## 6. Cloudflare (dashboard)
 
@@ -257,11 +260,17 @@ Purge Cache**; there is no need to redeploy or restart anything.
 Prod runs `SUBMISSION_ALLOWLIST_ENFORCED=true`: signed-in users can read/run, but only allow-listed
 usernames may submit-and-save. **The normal path is the `/admin` panel** (step 35): sign in as a user
 listed in the Deployment's `ADMIN_USERS` (currently `ani2fun`) → account menu → Admin panel → grant
-the username. Grants are live. **Fresh-database note:** Liquibase's changeset 002 seeds two dev rows
-(`tester`, `test1` — note "dev realm seed", there so local dev works out of the box). They are inert
-in prod (no such users exist in the `synapse` realm) but appear in the panel on a from-scratch
-deploy — revoke them from `/admin`. SQL remains the break-glass path (e.g. before the first admin can
-sign in — though the admin gate itself is env-based, so the admin just needs an account):
+the username. Grants are live.
+
+> **`tester` and `test1` must not be on any list in production.** Migrations 0002, 0005 and 0011 put
+> them on the submit, editor and listen lists of every database, for local development. Sign-in here
+> is GitHub, the username is the GitHub handle, and both handles belong to strangers: whoever owns
+> them could submit code, open pull requests with this deployment's token and read the source of
+> private books. Migration 0012 deletes the seeded rows. On an image older than 0012, revoke both
+> names from all three lists in `/admin`.
+
+SQL remains the break-glass path (e.g. before the first admin can sign in — though the admin gate
+itself is env-based, so the admin just needs an account):
 
 ```bash
 kubectl -n databases-prod exec -it postgresql-0 -- sh -lc \
@@ -329,6 +338,23 @@ python/java fence, sign in (realm `synapse`), **Edit** lesson code while signed 
 problem (403 without an allowlist row, 202 with), click through a d2 walkthrough, ⌘K search,
 blog, the library tour.
 
+### The network policy
+
+`base/networkpolicy.yaml` limits the app pod to the web port inwards, and outwards to DNS, Postgres,
+its own sandbox and speech engine, and HTTPS to the internet. A wrong rule shows as a **timeout**,
+not a refusal. After the first sync, and after any edit to it, check each path from outside:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' https://synapse.kakde.eu/                  # 200: Traefik in
+curl -s https://synapse.kakde.eu/api/ready                                         # Postgres out
+kubectl -n apps-prod logs deploy/synapse -c synapse --since=5m | grep -iE 'timed out|content sync'
+                                                                                   # GitHub out
+```
+
+In the browser: sign in (Keycloak out), run a code block (sandbox out), press Listen on a lesson that
+nobody has played yet (speech out). To undo it at once, before the revert reaches ArgoCD, note that
+self-heal puts a deleted policy back: revert the commit on `main`, do not delete it by hand.
+
 ## Security posture & audit (2026-07-14)
 
 A full review of the auth + admin + platform surfaces. Fixed in code (step 36): username
@@ -377,8 +403,9 @@ keycloak-js memory (not localStorage); no secrets in the repo.
 |---|---|
 | `404 page not found` at the domain | Traefik has no router → the ArgoCD Applications aren't applied (step 5). |
 | App pod `CreateContainerConfigError` | The two Secrets don't exist → sealed placeholders still in git, or the controller can't unseal (re-run step 2). |
-| App crash-loops on Liquibase / connection refused | The `synapse` db/role doesn't exist (step 3), or wrong password (re-seal + `ALTER ROLE`). |
+| App crash-loops on migrations / connection refused | The `synapse` db/role doesn't exist (step 3), or wrong password (re-seal + `ALTER ROLE`). |
 | Realm import: `Database operation failed` | See the step-4 gotcha — usually a >255-char field; read the Keycloak pod log for the real column error. |
+| Only some features time out: sign-in, running code, Listen or a satellite's sync | The app reaches a new host or port that `base/networkpolicy.yaml` does not allow. Add the rule there. |
 | `git push` to infra rejected | CI promote commits land on `main` continuously — `git pull --rebase origin main` then push. |
 | Sign-in fails with realm/issuer errors | Realm not imported, or the Deployment's `OIDC_ISSUER` doesn't match `https://keycloak.kakde.eu/realms/synapse`. |
 | `/api/me` → 503 `Token verifier unavailable … error sending request for url (…/openid-connect/certs)`, account menu stays on "Sign in" | The app has **no TLS backend compiled in** — `reqwest` with `default-features = false` needs an explicit `rustls-tls`. Every `https://` call dies at the connector with `invalid URL, scheme is not http`. Invisible in dev, where go-judge, Ollama and Keycloak are all plain `http://`, so the production JWKS fetch is the only https caller. Hit on the cutover day, 2026-07-18; guarded by `outbound_tls_it`. |

@@ -1,0 +1,92 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  # What the app pod may talk to. It holds the database password, a GitHub token that can write to
+  # every content repository and a Keycloak client secret, so a hole in it should not also open the
+  # rest of the cluster.
+  #
+  # Both containers share the pod's network, so one policy covers the server and d2-render; the
+  # traffic between them is on localhost and never subject to it. Reply traffic rides connection
+  # tracking. Kubelet probes are host-sourced and unaffected in this Calico cluster (see
+  # monitoring/base/networkpolicy-vmsingle.yaml).
+  name: synapse-app-isolation
+  labels:
+    app.kubernetes.io/name: synapse
+    app.kubernetes.io/component: app
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: synapse
+      app.kubernetes.io/component: app
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Only the web port. The d2 renderer on :8390 is for this pod alone.
+    #
+    # Traefik runs with hostNetwork on ctb-edge-1, so its traffic arrives from that node's Calico
+    # tunnel address and no namespaceSelector matches it: a policy without the pod CIDR turns every
+    # request into a 504. bytebase/base/networkpolicy.yaml tells how that was learned.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+        - ipBlock:
+            cidr: 10.42.0.0/16
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    # Cluster DNS. Everything below is addressed by name.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # The shared Postgres.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: databases-prod
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: postgresql
+      ports:
+        - protocol: TCP
+          port: 5432
+    # Synapse's own sandbox and speech engine, in this namespace.
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: synapse-go-judge
+              app.kubernetes.io/component: executor
+      ports:
+        - protocol: TCP
+          port: 5050
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: synapse-tts
+              app.kubernetes.io/component: speech
+      ports:
+        - protocol: TCP
+          port: 8880
+    # HTTPS to the outside: api.github.com and codeload (satellite books, pull requests), the
+    # header's quote feed, and keycloak.kakde.eu, which the app reaches by its public name through
+    # the edge. The pod and service ranges are left out, so this does not reopen the cluster.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.42.0.0/16
+              - 10.43.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443
